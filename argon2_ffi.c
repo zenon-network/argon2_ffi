@@ -44,6 +44,8 @@ char *b64_encode(const unsigned char *in, size_t len) {
 
     elen = b64_encoded_size(len);
     out = malloc(elen + 1);
+    if (out == NULL)
+        return NULL;
     out[elen] = '\0';
 
     for (i = 0, j = 0; i < len; i += 3, j += 4) {
@@ -97,12 +99,28 @@ void debugBytes(uint8_t *bytes, uint32_t length) {
     }
 }
 
+static void secure_zero(void *v, size_t n) {
+    volatile unsigned char *p = (volatile unsigned char *)v;
+    while (n--) {
+        *p++ = 0;
+    }
+}
+
 ARGON2_PUBLIC char *hp_argon2_hash(uint8_t *key, uint32_t keylen, uint8_t *salt, uint32_t saltlen,
                      uint32_t m_cost,
                      uint32_t t_cost /* iterations*/, uint32_t parallelism,
                      uint32_t hashlen,
                      uint8_t type, int32_t version) {
-    uint8_t *hash1 = malloc(sizeof(uint8_t) * hashlen);
+    (void)version;
+    if (hashlen == 0) {
+        return NULL;
+    }
+
+    uint8_t *hash1 = calloc(hashlen, sizeof(uint8_t));
+    if (hash1 == NULL) {
+        return NULL;
+    }
+
     PRINT_DEBUG("keylen: %ld, saltlen: %ld, m_cost: %ld, t_cost: %ld, parallelism: %ld, hashlen: %ld, type: %d, version: %02x\n",
            (long)keylen, (long)saltlen, (long)m_cost, (long)t_cost, (long)parallelism, (long)hashlen, type, version);
     PRINT_DEBUG("key: ");
@@ -114,25 +132,30 @@ ARGON2_PUBLIC char *hp_argon2_hash(uint8_t *key, uint32_t keylen, uint8_t *salt,
     debugBytes(salt, saltlen);
     PRINT_DEBUG("\n");
 
+    int rc = ARGON2_INCORRECT_TYPE;
     if (type == 0) {
         PRINT_DEBUG("argon2d\n");
-        argon2d_hash_raw(t_cost, m_cost, parallelism, key, keylen, salt,
-                         saltlen,
-                         hash1, hashlen);
+        rc = argon2d_hash_raw(t_cost, m_cost, parallelism, key, keylen, salt,
+                              saltlen, hash1, hashlen);
     } else if (type == 1) {
-        argon2i_hash_raw(t_cost, m_cost, parallelism, key, keylen, salt,
-                         saltlen,
-                         hash1, hashlen);
+        rc = argon2i_hash_raw(t_cost, m_cost, parallelism, key, keylen, salt,
+                              saltlen, hash1, hashlen);
     } else if (type == 2) {
-        argon2id_hash_raw(t_cost, m_cost, parallelism, key, keylen, salt,
-                         saltlen,
-                         hash1, hashlen);
+        rc = argon2id_hash_raw(t_cost, m_cost, parallelism, key, keylen, salt,
+                               saltlen, hash1, hashlen);
+    }
+
+    if (rc != ARGON2_OK) {
+        secure_zero(hash1, hashlen);
+        free(hash1);
+        return NULL;
     }
 
     PRINT_DEBUG("hash: ");
     debugBytes(hash1, hashlen);
     PRINT_DEBUG("\n");
     char *b64ret = b64_encode(hash1, hashlen);
+    secure_zero(hash1, hashlen);
     free(hash1);
     return b64ret;
 }

@@ -238,6 +238,9 @@ jobs:
           got = base64.b64decode(res).hex()
           expected = '849184e08bc3dea57a38086243c16ff7f1c95bc998b4221a298a758818709907'
           assert got == expected, f'macOS hash mismatch: {got} != {expected}'
+          assert lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 32, 7, 13) is None
+          assert lib.hp_argon2_hash(pwd, len(pwd), b'1234', 4, 64 * 1024, 1, 4, 32, 2, 13) is None
+          assert lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 0, 2, 13) is None
           print(f'MACOS_SMOKE_OK native_add=42 hash={got}')
           PY
       - name: Archive files
@@ -276,7 +279,9 @@ jobs:
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             debian:bullseye-slim bash -euo pipefail -c '
-              apt-get update
+              printf "deb http://archive.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n" > /etc/apt/sources.list
+              rm -f /etc/apt/sources.list.d/*
+              apt-get -o Acquire::Check-Valid-Until=false update
               apt-get install -y build-essential cmake gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu
 
               cmake -S /work -B /tmp/build-linux-amd64 -DCMAKE_BUILD_TYPE=Release
@@ -425,6 +430,9 @@ jobs:
           got = base64.b64decode(res).hex()
           expected = '849184e08bc3dea57a38086243c16ff7f1c95bc998b4221a298a758818709907'
           assert got == expected, f'Linux hash mismatch: {got} != {expected}'
+          assert lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 32, 7, 13) is None
+          assert lib.hp_argon2_hash(pwd, len(pwd), b'1234', 4, 64 * 1024, 1, 4, 32, 2, 13) is None
+          assert lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 0, 2, 13) is None
           print(f'LINUX_SMOKE_OK native_add=42 hash={got}')
           PY
 
