@@ -4,174 +4,377 @@ on:
   push:
     branches:
       - master
-  # Allows you to run this workflow manually from the Actions tab
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - master
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to create or update (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_NDK_VERSION: r27d
+  IOS_CMAKE_TAG: 4.6.1
+  IOS_DEPLOYMENT_TARGET: '12.0'
+  MACOS_DEPLOYMENT_TARGET: '11.0'
 
 jobs:
   build-macos:
-    runs-on: macos-12
+    runs-on: macos-15
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
       - name: Setup environment
         run: |
-          brew install cmake emscripten
-          brew cleanup
+          if ! command -v cmake >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake
+          fi
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install emscripten
           cmake --version
+          xcodebuild -version
           emcc --version
       - name: Setup ios-cmake
-        run: git clone https://github.com/leetal/ios-cmake.git
+        run: |
+          git clone --depth 1 --branch "${IOS_CMAKE_TAG}" https://github.com/leetal/ios-cmake.git "${RUNNER_TEMP}/ios-cmake"
       - name: Create output directories for resulting binaries
         run: |
-          mkdir ios64
-          mkdir simulator64
-          mkdir simulatorarm64
-          mkdir simulator
-          mkdir darwin
-          mkdir wasm
-          mkdir releases
+          mkdir -p ios64 simulator64 simulatorarm64 simulator darwin wasm releases
       - name: Build ios-arm64 framework
         run: |
-          cmake CMakeLists.txt -G Xcode -DCMAKE_TOOLCHAIN_FILE=ios-cmake/ios.toolchain.cmake -DPLATFORM=OS64
-          cmake --build . --config Release
-          cp -R build/Release/argon2_ffi.framework/ ios64/argon2_ffi.framework
-      - name: Cleanup action
-        run: rm -rf CMakeFiles/ CMakeCache.txt build/*
+          cmake -S . -B build-ios64 -G Xcode \
+            -DCMAKE_TOOLCHAIN_FILE="${RUNNER_TEMP}/ios-cmake/ios.toolchain.cmake" \
+            -DPLATFORM=OS64 \
+            -DDEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET}" \
+            -DENABLE_BITCODE=OFF
+          cmake --build build-ios64 --config Release -- CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+          FRAMEWORK_PATH=$(find build-ios64/build -maxdepth 3 -name "argon2_ffi.framework" -type d | head -n 1)
+          test -n "${FRAMEWORK_PATH}"
+          cp -R "${FRAMEWORK_PATH}" ios64/argon2_ffi.framework
       - name: Build ios-simulator-x86_64 framework
         run: |
-          cmake CMakeLists.txt -G Xcode -DCMAKE_TOOLCHAIN_FILE=ios-cmake/ios.toolchain.cmake -DPLATFORM=SIMULATOR64
-          cmake --build . --config Release
-          cp -R build/Release/argon2_ffi.framework/ simulator64/argon2_ffi.framework
-      - name: Cleanup action
-        run: rm -rf CMakeFiles/ CMakeCache.txt build/*
+          cmake -S . -B build-simulator64 -G Xcode \
+            -DCMAKE_TOOLCHAIN_FILE="${RUNNER_TEMP}/ios-cmake/ios.toolchain.cmake" \
+            -DPLATFORM=SIMULATOR64 \
+            -DDEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET}" \
+            -DENABLE_BITCODE=OFF
+          cmake --build build-simulator64 --config Release -- CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+          FRAMEWORK_PATH=$(find build-simulator64/build -maxdepth 3 -name "argon2_ffi.framework" -type d | head -n 1)
+          test -n "${FRAMEWORK_PATH}"
+          cp -R "${FRAMEWORK_PATH}" simulator64/argon2_ffi.framework
       - name: Build ios-simulator-arm64 framework
         run: |
-          cmake CMakeLists.txt -G Xcode -DCMAKE_TOOLCHAIN_FILE=ios-cmake/ios.toolchain.cmake -DPLATFORM=SIMULATORARM64
-          cmake --build . --config Release
-          cp -R build/Release/argon2_ffi.framework/ simulatorarm64/argon2_ffi.framework
-      - name: Cleanup action
-        run: rm -rf CMakeFiles/ CMakeCache.txt build/*
-      - name: Build darwin framework
+          cmake -S . -B build-simulatorarm64 -G Xcode \
+            -DCMAKE_TOOLCHAIN_FILE="${RUNNER_TEMP}/ios-cmake/ios.toolchain.cmake" \
+            -DPLATFORM=SIMULATORARM64 \
+            -DDEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET}" \
+            -DENABLE_BITCODE=OFF
+          cmake --build build-simulatorarm64 --config Release -- CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+          FRAMEWORK_PATH=$(find build-simulatorarm64/build -maxdepth 3 -name "argon2_ffi.framework" -type d | head -n 1)
+          test -n "${FRAMEWORK_PATH}"
+          cp -R "${FRAMEWORK_PATH}" simulatorarm64/argon2_ffi.framework
+      - name: Create fat ios-simulator framework
         run: |
-          cmake CMakeLists.txt
-          cmake --build . --config Release
-          cp -R build/argon2_ffi.framework darwin/
-          cp build/argon2_ffi.framework/Versions/C/argon2_ffi darwin/libargon2_ffi.dylib
-      - name: Cleanup action
-        run: rm -rf CMakeFiles/ CMakeCache.txt build/*
-      - name: Create simulator
+          cp -R simulator64/argon2_ffi.framework simulator/argon2_ffi.framework
+          lipo -create \
+            simulator64/argon2_ffi.framework/argon2_ffi \
+            simulatorarm64/argon2_ffi.framework/argon2_ffi \
+            -output simulator/argon2_ffi.framework/argon2_ffi
+      - name: Build darwin universal framework
         run: |
-          cp -r ./simulator64/argon2_ffi.framework simulator/
-          lipo -create simulator64/argon2_ffi.framework/argon2_ffi simulatorarm64/argon2_ffi.framework/argon2_ffi -output simulator/argon2_ffi.framework/argon2_ffi
+          cmake -S . -B build-darwin \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOS_DEPLOYMENT_TARGET}"
+          cmake --build build-darwin --config Release
+          cp -R build-darwin/build/argon2_ffi.framework darwin/argon2_ffi.framework
+          cp build-darwin/build/argon2_ffi.framework/Versions/C/argon2_ffi darwin/libargon2_ffi.dylib
       - name: Build wasm
-        run: emcc -O3 -s WASM=1 -s EXTRA_EXPORTED_RUNTIME_METHODS='["cwrap"]' -s EXPORT_ALL=1 -s LINKABLE=1 src/argon2.c src/blake2/blake2b.c src/encoding.c src/core.c src/genkat.c src/ref.c src/thread.c -o wasm/argon2_ffi.js
+        run: |
+          emcc -O3 -s WASM=1 -s EXPORTED_RUNTIME_METHODS='["cwrap"]' -s EXPORT_ALL=1 -s LINKABLE=1 \
+            src/argon2.c src/blake2/blake2b.c src/encoding.c src/core.c src/genkat.c src/ref.c src/thread.c \
+            -o wasm/argon2_ffi.js
       - name: Create xcframework
-        run: xcodebuild -create-xcframework -framework darwin/argon2_ffi.framework -framework ios64/argon2_ffi.framework -framework simulator/argon2_ffi.framework -output argon2_ffi.xcframework
+        run: |
+          xcodebuild -create-xcframework \
+            -framework darwin/argon2_ffi.framework \
+            -framework ios64/argon2_ffi.framework \
+            -framework simulator/argon2_ffi.framework \
+            -output argon2_ffi.xcframework
+      - name: Verify Apple binaries and xcframework slices
+        run: |
+          set -euo pipefail
+          check_symbols() {
+            local bin="$1"
+            local arch="$2"
+            local syms
+            syms=$(nm -arch "${arch}" -gU "${bin}")
+            echo "${syms}" | grep -qE ' _hp_argon2_hash$' || { echo "Missing _hp_argon2_hash (${arch}) in ${bin}"; exit 1; }
+            echo "${syms}" | grep -qE ' _native_add$' || { echo "Missing _native_add (${arch}) in ${bin}"; exit 1; }
+          }
+
+          # macOS universal dylib
+          DARWIN_ARCHS=$(lipo -archs darwin/libargon2_ffi.dylib)
+          echo "darwin/libargon2_ffi.dylib archs: ${DARWIN_ARCHS}"
+          echo "${DARWIN_ARCHS}" | grep -qw arm64
+          echo "${DARWIN_ARCHS}" | grep -qw x86_64
+          check_symbols darwin/libargon2_ffi.dylib arm64
+          check_symbols darwin/libargon2_ffi.dylib x86_64
+
+          # xcframework slices
+          IOS_BIN="argon2_ffi.xcframework/ios-arm64/argon2_ffi.framework/argon2_ffi"
+          SIM_BIN="argon2_ffi.xcframework/ios-arm64_x86_64-simulator/argon2_ffi.framework/argon2_ffi"
+          MAC_BIN="argon2_ffi.xcframework/macos-arm64_x86_64/argon2_ffi.framework/Versions/C/argon2_ffi"
+
+          test -f "${IOS_BIN}"
+          test -f "${SIM_BIN}"
+          test -f "${MAC_BIN}"
+
+          IOS_ARCHS=$(lipo -archs "${IOS_BIN}")
+          SIM_ARCHS=$(lipo -archs "${SIM_BIN}")
+          MAC_ARCHS=$(lipo -archs "${MAC_BIN}")
+          echo "xcframework slices: ios=[${IOS_ARCHS}] sim=[${SIM_ARCHS}] macos=[${MAC_ARCHS}]"
+
+          test "${IOS_ARCHS}" = "arm64"
+          echo "${SIM_ARCHS}" | grep -qw arm64
+          echo "${SIM_ARCHS}" | grep -qw x86_64
+          echo "${MAC_ARCHS}" | grep -qw arm64
+          echo "${MAC_ARCHS}" | grep -qw x86_64
+
+          check_symbols "${IOS_BIN}" arm64
+          check_symbols "${SIM_BIN}" arm64
+          check_symbols "${SIM_BIN}" x86_64
+          check_symbols "${MAC_BIN}" arm64
+          check_symbols "${MAC_BIN}" x86_64
       - name: Archive files
         run: |
-          zip -r argon2_ffi.xcframework.zip argon2_ffi.xcframework
+          zip -ry argon2_ffi.xcframework.zip argon2_ffi.xcframework
           zip -jr libargon2_ffi-darwin-universal.zip darwin/libargon2_ffi.dylib
           zip -jr libargon2_ffi-wasm.zip wasm/*
       - name: Copy archived files to releases
-        run: cp argon2_ffi.xcframework.zip libargon2_ffi-darwin-universal.zip libargon2_ffi-wasm.zip releases/
-      - uses: actions/upload-artifact@v3
+        run: |
+          cp argon2_ffi.xcframework.zip libargon2_ffi-darwin-universal.zip libargon2_ffi-wasm.zip releases/
+      - uses: actions/upload-artifact@v4
         with:
           name: macos-artifacts
           path: releases/
+
   build-linux:
-    runs-on: ubuntu-20.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
       - name: Setup environment
         run: |
-          sudo apt update
-          sudo apt upgrade -y
-          sudo apt install -y build-essential cmake zip unzip wget mingw-w64 gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake zip unzip wget mingw-w64 \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
           cmake --version
       - name: Create output directories for resulting binaries
         run: |
-          mkdir linux-amd64
-          mkdir linux-arm64
-          mkdir android-arm64_v8a
-          mkdir android-x86_64
-          mkdir windows-amd64
-          mkdir releases
+          mkdir -p linux-amd64 linux-arm64 android-arm64_v8a android-x86_64 android-armeabi_v7a windows-amd64 releases
       - name: Build linux-amd64 shared library
         run: |
-          cmake CMakeLists.txt
-          cmake --build . --config Release
-          cp build/libargon2_ffi.so linux-amd64/libargon2_ffi_plugin.so
-      - name: Cleanup action
-        run: rm -rf CMakeFiles/ CMakeCache.txt build/*
+          cmake -S . -B build-linux-amd64 -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-linux-amd64 --config Release
+          strip --strip-unneeded build-linux-amd64/build/libargon2_ffi.so
+          cp build-linux-amd64/build/libargon2_ffi.so linux-amd64/libargon2_ffi_plugin.so
       - name: Build linux-arm64 shared library
         run: |
-          cmake CMakeLists.txt -DCMAKE_TOOLCHAIN_FILE=aarch64-linux-gnu.cmake
-          cmake --build . --config Release
-          cp build/libargon2_ffi.so linux-arm64/libargon2_ffi_plugin.so
-      - name: Cleanup action
-        run: rm -rf CMakeFiles/ CMakeCache.txt build/*
+          cmake -S . -B build-linux-arm64 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=aarch64-linux-gnu.cmake
+          cmake --build build-linux-arm64 --config Release
+          aarch64-linux-gnu-strip --strip-unneeded build-linux-arm64/build/libargon2_ffi.so
+          cp build-linux-arm64/build/libargon2_ffi.so linux-arm64/libargon2_ffi_plugin.so
       - name: Setup Android NDK
         run: |
-          wget -q https://dl.google.com/android/repository/android-ndk-r25-linux.zip
-          unzip -q android-ndk-r25-linux.zip
-      - name: Build android-arm64_v8a shared library
+          wget -q "https://dl.google.com/android/repository/android-ndk-${ANDROID_NDK_VERSION}-linux.zip" -O "${RUNNER_TEMP}/android-ndk.zip"
+          unzip -q "${RUNNER_TEMP}/android-ndk.zip" -d "${RUNNER_TEMP}"
+          rm -f "${RUNNER_TEMP}/android-ndk.zip"
+          echo "ANDROID_NDK=${RUNNER_TEMP}/android-ndk-${ANDROID_NDK_VERSION}" >> "${GITHUB_ENV}"
+      - name: Build Android shared libraries (arm64-v8a, x86_64, armeabi-v7a)
         run: |
-          cmake CMakeLists.txt -DCMAKE_SYSTEM_NAME=Android -DCMAKE_ANDROID_ARCH_ABI=arm64-v8a -DCMAKE_ANDROID_NDK=/home/runner/work/argon2_ffi/argon2_ffi/android-ndk-r25 -DCMAKE_ANDROID_STL_TYPE=c++_shared
-          cmake --build . --config Release
-          cp build/libargon2_ffi.so android-arm64_v8a/
-      - name: Cleanup action
-        run: rm -rf CMakeFiles/ CMakeCache.txt build/*
-      - name: Build android-x86_64 shared library
-        run: |
-          cmake CMakeLists.txt -DCMAKE_SYSTEM_NAME=Android -DCMAKE_ANDROID_ARCH_ABI=x86_64 -DCMAKE_ANDROID_NDK=/home/runner/work/argon2_ffi/argon2_ffi/android-ndk-r25 -DCMAKE_ANDROID_STL_TYPE=c++_shared
-          cmake --build . --config Release
-          cp build/libargon2_ffi.so android-x86_64/
-      - name: Cleanup action
-        run: rm -rf CMakeFiles/ CMakeCache.txt build/*
+          set -euo pipefail
+          LLVM_STRIP="${ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          build_android() {
+            local abi="$1"
+            local out_dir="$2"
+            cmake -S . -B "build-android-${abi}" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK}/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI="${abi}" \
+              -DANDROID_PLATFORM=android-21 \
+              -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
+            cmake --build "build-android-${abi}" --config Release
+            "${LLVM_STRIP}" --strip-unneeded "build-android-${abi}/build/libargon2_ffi.so"
+            cp "build-android-${abi}/build/libargon2_ffi.so" "${out_dir}/libargon2_ffi.so"
+          }
+          build_android arm64-v8a android-arm64_v8a
+          build_android x86_64 android-x86_64
+          build_android armeabi-v7a android-armeabi_v7a
       - name: Build windows-amd64 dynamic library
         run: |
-          cmake CMakeLists.txt -DCMAKE_TOOLCHAIN_FILE=mingw-w64-x86_64.cmake
-          cmake --build . --config Release
-          cp libargon2_ffi.dll windows-amd64/argon2_ffi_plugin.dll
+          cmake -S . -B build-windows-amd64 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=mingw-w64-x86_64.cmake
+          cmake --build build-windows-amd64 --config Release
+          x86_64-w64-mingw32-strip --strip-unneeded build-windows-amd64/build/libargon2_ffi.dll
+          cp build-windows-amd64/build/libargon2_ffi.dll windows-amd64/argon2_ffi_plugin.dll
+      - name: Verify Android 16 KB ELF alignment, symbols, and desktop exports
+        run: |
+          set -euo pipefail
+          LLVM_READELF="${ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          LLVM_NM="${ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+
+          verify_android_so() {
+            local so="$1"
+            local require_16kb="$2"
+            echo "=== Verifying ${so} ==="
+            "${LLVM_READELF}" -lW "${so}"
+            "${LLVM_READELF}" -d "${so}"
+
+            if [ "${require_16kb}" = "true" ]; then
+              "${LLVM_READELF}" -lW "${so}" | awk '
+                $1 == "LOAD" {
+                  count++
+                  if ($NF != "0x4000") {
+                    print "ERROR: PT_LOAD alignment is not 0x4000: " $0
+                    bad = 1
+                  }
+                }
+                END {
+                  if (count == 0) {
+                    print "ERROR: No PT_LOAD segments found"
+                    exit 1
+                  }
+                  if (bad) exit 1
+                }
+              '
+            fi
+
+            local dynsyms
+            dynsyms=$("${LLVM_NM}" -D --defined-only "${so}")
+            echo "${dynsyms}" | grep -qE '(^|[[:space:]])hp_argon2_hash([[:space:]]|$)' || { echo "Missing hp_argon2_hash in ${so}"; exit 1; }
+            echo "${dynsyms}" | grep -qE '(^|[[:space:]])native_add([[:space:]]|$)' || { echo "Missing native_add in ${so}"; exit 1; }
+
+            local dyn
+            dyn=$("${LLVM_READELF}" -d "${so}")
+            echo "${dyn}" | grep -q 'SONAME.*\[libargon2_ffi\.so\]' || { echo "Unexpected SONAME in ${so}"; exit 1; }
+            if echo "${dyn}" | grep -q 'libc++_shared\.so'; then
+              echo "ERROR: ${so} unexpectedly depends on libc++_shared.so"
+              exit 1
+            fi
+          }
+
+          verify_android_so android-arm64_v8a/libargon2_ffi.so true
+          verify_android_so android-x86_64/libargon2_ffi.so true
+          verify_android_so android-armeabi_v7a/libargon2_ffi.so false
+
+          for so in linux-amd64/libargon2_ffi_plugin.so linux-arm64/libargon2_ffi_plugin.so; do
+            echo "=== Verifying ${so} ==="
+            dynsyms=$("${LLVM_NM}" -D --defined-only "${so}")
+            echo "${dynsyms}" | grep -qE '(^|[[:space:]])hp_argon2_hash([[:space:]]|$)' || { echo "Missing hp_argon2_hash in ${so}"; exit 1; }
+            echo "${dynsyms}" | grep -qE '(^|[[:space:]])native_add([[:space:]]|$)' || { echo "Missing native_add in ${so}"; exit 1; }
+          done
+
+          echo "=== Verifying windows-amd64/argon2_ffi_plugin.dll ==="
+          WIN_EXPORTS=$(x86_64-w64-mingw32-objdump -p windows-amd64/argon2_ffi_plugin.dll)
+          echo "${WIN_EXPORTS}" | grep -qE '(^|[[:space:]])hp_argon2_hash([[:space:]]|$)' || { echo "Missing hp_argon2_hash in argon2_ffi_plugin.dll"; exit 1; }
+          echo "${WIN_EXPORTS}" | grep -qE '(^|[[:space:]])native_add([[:space:]]|$)' || { echo "Missing native_add in argon2_ffi_plugin.dll"; exit 1; }
+          if echo "${WIN_EXPORTS}" | grep -qiE 'DLL Name:.*(libgcc_s|libwinpthread|libstdc\+\+)'; then
+            echo "ERROR: argon2_ffi_plugin.dll has unexpected MinGW runtime DLL dependency"
+            exit 1
+          fi
       - name: Archive files
         run: |
           zip -jr libargon2_ffi-linux-amd64.zip linux-amd64/*
           zip -jr libargon2_ffi-linux-arm64.zip linux-arm64/*
           zip -jr libargon2_ffi-android-arm64_v8a.zip android-arm64_v8a/*
           zip -jr libargon2_ffi-android-x86_64.zip android-x86_64/*
+          zip -jr libargon2_ffi-android-armeabi_v7a.zip android-armeabi_v7a/*
           zip -jr libargon2_ffi-windows-amd64.zip windows-amd64/*
       - name: Copy archived files to releases
-        run: cp libargon2_ffi-linux-amd64.zip libargon2_ffi-linux-arm64.zip libargon2_ffi-android-arm64_v8a.zip libargon2_ffi-android-x86_64.zip libargon2_ffi-windows-amd64.zip releases/
-      - uses: actions/upload-artifact@v3
+        run: |
+          cp \
+            libargon2_ffi-linux-amd64.zip \
+            libargon2_ffi-linux-arm64.zip \
+            libargon2_ffi-android-arm64_v8a.zip \
+            libargon2_ffi-android-x86_64.zip \
+            libargon2_ffi-android-armeabi_v7a.zip \
+            libargon2_ffi-windows-amd64.zip \
+            releases/
+      - uses: actions/upload-artifact@v4
         with:
           name: linux-artifacts
           path: releases/
+
+  package-and-verify:
+    needs: [build-macos, build-linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-artifacts
+          path: releases
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-artifacts
+          path: releases
+      - name: Verify release archives and generate SHA256CHECKSUMS.txt
+        run: |
+          set -euo pipefail
+          cd releases
+          EXPECTED_FILES=(
+            argon2_ffi.xcframework.zip
+            libargon2_ffi-darwin-universal.zip
+            libargon2_ffi-wasm.zip
+            libargon2_ffi-linux-amd64.zip
+            libargon2_ffi-linux-arm64.zip
+            libargon2_ffi-android-arm64_v8a.zip
+            libargon2_ffi-android-x86_64.zip
+            libargon2_ffi-android-armeabi_v7a.zip
+            libargon2_ffi-windows-amd64.zip
+          )
+          for f in "${EXPECTED_FILES[@]}"; do
+            test -s "${f}" || { echo "Missing or empty artifact: ${f}"; exit 1; }
+          done
+          LC_ALL=C sha256sum "${EXPECTED_FILES[@]}" > SHA256CHECKSUMS.txt
+          cat SHA256CHECKSUMS.txt
+          sha256sum -c SHA256CHECKSUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: releases/
+
   make-release:
-        needs: [build-macos, build-linux]
-        runs-on: ubuntu-20.04
-        steps:
-          - uses: actions/download-artifact@v3
-            with:
-              name: macos-artifacts
-          - uses: actions/download-artifact@v3
-            with:
-              name: linux-artifacts
-          - name: Prepare releases directory
-            run: |
-              mkdir releases
-              cp argon2_ffi.xcframework.zip libargon2_ffi-darwin-universal.zip libargon2_ffi-wasm.zip libargon2_ffi-linux-amd64.zip libargon2_ffi-linux-arm64.zip libargon2_ffi-android-arm64_v8a.zip libargon2_ffi-android-x86_64.zip libargon2_ffi-windows-amd64.zip releases/
-          - name: Generate checksums
-            run: |
-              cd releases
-              echo $(sha256sum *)
-              echo $(sha256sum *) >> SHA256CHECKSUMS.txt
-          - name: Upload files to a GitHub release
-            uses: svenstaro/upload-release-action@2.6.1
-            with:
-              repo_token: ${{ secrets.GITHUB_TOKEN }}
-              file: releases/*
-              tag: v0.0.1-alpha
-              file_glob: true
-              overwrite: true
-              body: ""
+    needs: [package-and-verify]
+    if: >-
+      github.event_name != 'pull_request' &&
+      (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: releases
+      - name: Upload files to a GitHub release
+        uses: svenstaro/upload-release-action@2.9.0
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: releases/*
+          tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          file_glob: true
+          overwrite: true
+          release_name: "Argon2 Library ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          body: ""
