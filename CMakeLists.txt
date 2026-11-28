@@ -12,9 +12,6 @@ set(public_headers "${CMAKE_CURRENT_SOURCE_DIR}/src/argon2.h")
 
 if(APPLE)
   set(CMAKE_XCODE_ATTRIBUTE_EXCLUDED_ARCHS[sdk=iphonesimulator*] "")
-  if(NOT IOS AND NOT CMAKE_OSX_ARCHITECTURES)
-    set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "macOS universal architectures")
-  endif()
 endif()
 
 add_library(argon2_ffi
@@ -31,13 +28,14 @@ add_library(argon2_ffi
 
 if(WIN32)
   if(MSVC)
-    target_compile_options(argon2_ffi PRIVATE /W3 /O2)
+    target_compile_options(argon2_ffi PRIVATE /W3 $<$<NOT:$<CONFIG:Debug>>:/O2>)
   else()
-    target_compile_options(argon2_ffi PRIVATE -Wall -O3)
+    target_compile_options(argon2_ffi PRIVATE -Wall $<$<NOT:$<CONFIG:Debug>>:-O3>)
     target_link_options(argon2_ffi PRIVATE -static -static-libgcc)
   endif()
 else()
-  target_compile_options(argon2_ffi PRIVATE -Wall -Wextra -O3)
+  target_compile_definitions(argon2_ffi PRIVATE A2_VISCTL=1)
+  target_compile_options(argon2_ffi PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
 endif()
 
 if(ANDROID)
@@ -52,10 +50,14 @@ elseif(UNIX AND NOT APPLE)
 endif()
 
 if(APPLE)
+  if(NOT IOS AND NOT CMAKE_OSX_ARCHITECTURES)
+    set_target_properties(argon2_ffi PROPERTIES OSX_ARCHITECTURES "arm64;x86_64")
+  endif()
   set_target_properties(argon2_ffi PROPERTIES
       FRAMEWORK TRUE
       FRAMEWORK_VERSION C
       MACOSX_FRAMEWORK_IDENTIFIER network.zenon.argon2
+      XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "network.zenon.argon2"
       MACOSX_FRAMEWORK_SHORT_VERSION_STRING 0.0.1
       MACOSX_FRAMEWORK_BUNDLE_VERSION 1
       MACOSX_RPATH TRUE
