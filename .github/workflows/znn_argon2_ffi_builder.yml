@@ -104,7 +104,7 @@ jobs:
         run: |
           emcc -O3 --no-entry -DARGON2_NO_THREADS -s WASM=1 -s ALLOW_MEMORY_GROWTH=1 \
             -s EXPORTED_RUNTIME_METHODS='["cwrap","HEAPU8"]' \
-            -s EXPORTED_FUNCTIONS='["_argon2id_hash_raw","_argon2i_hash_raw","_argon2d_hash_raw","_argon2id_hash_encoded","_argon2i_hash_encoded","_argon2d_hash_encoded","_argon2_hash","_argon2_verify","_argon2i_verify","_argon2d_verify","_argon2id_verify","_argon2_encodedlen","_argon2_error_message","_argon2_type2string","_malloc","_free"]' \
+            -s EXPORTED_FUNCTIONS='["_argon2id_hash_raw","_argon2i_hash_raw","_argon2d_hash_raw","_argon2id_hash_encoded","_argon2i_hash_encoded","_argon2d_hash_encoded","_argon2_hash","_argon2_verify","_argon2i_verify","_argon2d_verify","_argon2id_verify","_argon2_ctx","_argon2d_ctx","_argon2i_ctx","_argon2id_ctx","_argon2_encodedlen","_argon2_error_message","_argon2_type2string","_malloc","_free"]' \
             src/argon2.c src/blake2/blake2b.c src/encoding.c src/core.c src/genkat.c src/ref.c src/thread.c \
             -o wasm/argon2_ffi.js
       - name: Smoke test wasm module
@@ -186,8 +186,9 @@ jobs:
             local arch="$2"
             local syms
             syms=$(nm -arch "${arch}" -gU "${bin}")
-            grep -qE ' _hp_argon2_hash([[:space:]]|$)' <<< "${syms}" || { echo "Missing _hp_argon2_hash (${arch}) in ${bin}"; exit 1; }
-            grep -qE ' _native_add([[:space:]]|$)' <<< "${syms}" || { echo "Missing _native_add (${arch}) in ${bin}"; exit 1; }
+            for sym in _hp_argon2_hash _native_add _argon2d_hash_raw _argon2i_hash_raw _argon2id_hash_raw _argon2_error_message; do
+              grep -qE " ${sym}([[:space:]]|$)" <<< "${syms}" || { echo "Missing ${sym} (${arch}) in ${bin}"; exit 1; }
+            done
           }
 
           # macOS universal dylib (built via CMakeLists.txt default OSX_ARCHITECTURES)
@@ -237,19 +238,20 @@ jobs:
               ctypes.c_char_p, ctypes.c_uint32,
               ctypes.c_char_p, ctypes.c_uint32,
               ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
-              ctypes.c_size_t, ctypes.c_uint8, ctypes.c_uint32,
+              ctypes.c_uint32, ctypes.c_uint8, ctypes.c_int32,
           ]
           lib.hp_argon2_hash.restype = ctypes.c_char_p
 
           pwd = b'correct-horse-battery-staple'
           salt = bytes.fromhex('5b85100f186953332faddeaf2b6d68de')
-          res = lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 32, 2, 13)
+          # Note: hp_argon2_hash ignores version in C and always uses ARGON2_VERSION_13 (0x13).
+          res = lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 32, 2, 0x13)
           got = base64.b64decode(res).hex()
           expected = '849184e08bc3dea57a38086243c16ff7f1c95bc998b4221a298a758818709907'
           assert got == expected, f'macOS hash mismatch: {got} != {expected}'
-          assert lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 32, 7, 13) is None
-          assert lib.hp_argon2_hash(pwd, len(pwd), b'1234', 4, 64 * 1024, 1, 4, 32, 2, 13) is None
-          assert lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 0, 2, 13) is None
+          assert lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 32, 7, 0x13) is None
+          assert lib.hp_argon2_hash(pwd, len(pwd), b'1234', 4, 64 * 1024, 1, 4, 32, 2, 0x13) is None
+          assert lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 0, 2, 0x13) is None
           print(f'MACOS_SMOKE_OK native_add=42 hash={got}')
           PY
       - name: Archive files
@@ -376,8 +378,9 @@ jobs:
 
             local dynsyms
             dynsyms=$("${LLVM_NM}" -D --defined-only "${so}")
-            grep -qE '(^|[[:space:]])hp_argon2_hash([[:space:]]|$)' <<< "${dynsyms}" || { echo "Missing hp_argon2_hash in ${so}"; exit 1; }
-            grep -qE '(^|[[:space:]])native_add([[:space:]]|$)' <<< "${dynsyms}" || { echo "Missing native_add in ${so}"; exit 1; }
+            for sym in hp_argon2_hash native_add argon2d_hash_raw argon2i_hash_raw argon2id_hash_raw argon2_error_message; do
+              grep -qE "(^|[[:space:]])${sym}([[:space:]]|$)" <<< "${dynsyms}" || { echo "Missing ${sym} in ${so}"; exit 1; }
+            done
 
             local dyn
             dyn=$("${LLVM_READELF}" -d "${so}")
@@ -395,8 +398,9 @@ jobs:
           for so in linux-amd64/libargon2_ffi_plugin.so linux-arm64/libargon2_ffi_plugin.so; do
             echo "=== Verifying ${so} ==="
             dynsyms=$("${LLVM_NM}" -D --defined-only "${so}")
-            grep -qE '(^|[[:space:]])hp_argon2_hash([[:space:]]|$)' <<< "${dynsyms}" || { echo "Missing hp_argon2_hash in ${so}"; exit 1; }
-            grep -qE '(^|[[:space:]])native_add([[:space:]]|$)' <<< "${dynsyms}" || { echo "Missing native_add in ${so}"; exit 1; }
+            for sym in hp_argon2_hash native_add argon2d_hash_raw argon2i_hash_raw argon2id_hash_raw argon2_error_message; do
+              grep -qE "(^|[[:space:]])${sym}([[:space:]]|$)" <<< "${dynsyms}" || { echo "Missing ${sym} in ${so}"; exit 1; }
+            done
 
             undefsyms=$("${LLVM_NM}" -D --undefined-only "${so}")
             grep -qE '(^|[[:space:]])__stack_chk_fail(@|[[:space:]]|$)' <<< "${undefsyms}" || { echo "Missing __stack_chk_fail hardening symbol in ${so}"; exit 1; }
@@ -432,26 +436,28 @@ jobs:
               ctypes.c_char_p, ctypes.c_uint32,
               ctypes.c_char_p, ctypes.c_uint32,
               ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
-              ctypes.c_size_t, ctypes.c_uint8, ctypes.c_uint32,
+              ctypes.c_uint32, ctypes.c_uint8, ctypes.c_int32,
           ]
           lib.hp_argon2_hash.restype = ctypes.c_char_p
 
           pwd = b'correct-horse-battery-staple'
           salt = bytes.fromhex('5b85100f186953332faddeaf2b6d68de')
-          res = lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 32, 2, 13)
+          # Note: hp_argon2_hash ignores version in C and always uses ARGON2_VERSION_13 (0x13).
+          res = lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 32, 2, 0x13)
           got = base64.b64decode(res).hex()
           expected = '849184e08bc3dea57a38086243c16ff7f1c95bc998b4221a298a758818709907'
           assert got == expected, f'Linux hash mismatch: {got} != {expected}'
-          assert lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 32, 7, 13) is None
-          assert lib.hp_argon2_hash(pwd, len(pwd), b'1234', 4, 64 * 1024, 1, 4, 32, 2, 13) is None
-          assert lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 0, 2, 13) is None
+          assert lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 32, 7, 0x13) is None
+          assert lib.hp_argon2_hash(pwd, len(pwd), b'1234', 4, 64 * 1024, 1, 4, 32, 2, 0x13) is None
+          assert lib.hp_argon2_hash(pwd, len(pwd), salt, len(salt), 64 * 1024, 1, 4, 0, 2, 0x13) is None
           print(f'LINUX_SMOKE_OK native_add=42 hash={got}')
           PY
 
           echo "=== Verifying windows-amd64/argon2_ffi_plugin.dll ==="
           WIN_EXPORTS=$(x86_64-w64-mingw32-objdump -p windows-amd64/argon2_ffi_plugin.dll)
-          grep -qE '(^|[[:space:]])hp_argon2_hash([[:space:]]|$)' <<< "${WIN_EXPORTS}" || { echo "Missing hp_argon2_hash in argon2_ffi_plugin.dll"; exit 1; }
-          grep -qE '(^|[[:space:]])native_add([[:space:]]|$)' <<< "${WIN_EXPORTS}" || { echo "Missing native_add in argon2_ffi_plugin.dll"; exit 1; }
+          for sym in hp_argon2_hash native_add argon2d_hash_raw argon2i_hash_raw argon2id_hash_raw argon2_error_message; do
+            grep -qE "(^|[[:space:]])${sym}([[:space:]]|$)" <<< "${WIN_EXPORTS}" || { echo "Missing ${sym} in argon2_ffi_plugin.dll"; exit 1; }
+          done
           if grep -qiE 'DLL Name:.*(libgcc_s|libwinpthread|libstdc\+\+)' <<< "${WIN_EXPORTS}"; then
             echo "ERROR: argon2_ffi_plugin.dll has unexpected MinGW runtime DLL dependency"
             exit 1

@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "src/argon2.h"
+#include "src/core.h"
 
 #define _CRT_SECURE_NO_WARNINGS
 
@@ -99,13 +100,6 @@ void debugBytes(uint8_t *bytes, uint32_t length) {
     }
 }
 
-static void secure_zero(void *v, size_t n) {
-    volatile unsigned char *p = (volatile unsigned char *)v;
-    while (n--) {
-        *p++ = 0;
-    }
-}
-
 ARGON2_PUBLIC char *hp_argon2_hash(uint8_t *key, uint32_t keylen, uint8_t *salt, uint32_t saltlen,
                      uint32_t m_cost,
                      uint32_t t_cost /* iterations*/, uint32_t parallelism,
@@ -146,7 +140,7 @@ ARGON2_PUBLIC char *hp_argon2_hash(uint8_t *key, uint32_t keylen, uint8_t *salt,
     }
 
     if (rc != ARGON2_OK) {
-        secure_zero(hash1, hashlen);
+        secure_wipe_memory(hash1, hashlen);
         free(hash1);
         return NULL;
     }
@@ -155,7 +149,7 @@ ARGON2_PUBLIC char *hp_argon2_hash(uint8_t *key, uint32_t keylen, uint8_t *salt,
     debugBytes(hash1, hashlen);
     PRINT_DEBUG("\n");
     char *b64ret = b64_encode(hash1, hashlen);
-    secure_zero(hash1, hashlen);
+    secure_wipe_memory(hash1, hashlen);
     free(hash1);
     return b64ret;
 }
