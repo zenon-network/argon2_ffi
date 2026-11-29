@@ -102,7 +102,7 @@ jobs:
           cp build-darwin/build/argon2_ffi.framework/Versions/C/argon2_ffi darwin/libargon2_ffi.dylib
       - name: Build wasm
         run: |
-          emcc -O3 --no-entry -s WASM=1 -s ALLOW_MEMORY_GROWTH=1 \
+          emcc -O3 --no-entry -DARGON2_NO_THREADS -s WASM=1 -s ALLOW_MEMORY_GROWTH=1 \
             -s EXPORTED_RUNTIME_METHODS='["cwrap","HEAPU8"]' \
             -s EXPORTED_FUNCTIONS='["_argon2id_hash_raw","_argon2i_hash_raw","_argon2d_hash_raw","_argon2id_hash_encoded","_argon2i_hash_encoded","_argon2d_hash_encoded","_argon2_hash","_argon2_verify","_argon2i_verify","_argon2d_verify","_argon2id_verify","_argon2_encodedlen","_argon2_error_message","_argon2_type2string","_malloc","_free"]' \
             src/argon2.c src/blake2/blake2b.c src/encoding.c src/core.c src/genkat.c src/ref.c src/thread.c \
@@ -116,6 +116,14 @@ jobs:
           const wasmDir = path.resolve('wasm');
           const jsPath = path.join(wasmDir, 'argon2_ffi.js');
           const code = fs.readFileSync(jsPath, 'utf8');
+          let ran = false;
+
+          process.on('beforeExit', () => {
+            if (!ran) {
+              console.error('ERROR: Wasm smoke test did not run (onRuntimeInitialized never fired)');
+              process.exit(1);
+            }
+          });
 
           const Module = {
             onRuntimeInitialized() {
@@ -133,7 +141,7 @@ jobs:
                   Module.HEAPU8.set(pwd, pwdPtr);
                   Module.HEAPU8.set(salt, saltPtr);
                   const rc = Module._argon2id_hash_raw(
-                    1, 64 * 1024, 1,
+                    1, 64 * 1024, 4,
                     pwdPtr, pwd.length,
                     saltPtr, salt.length,
                     hashPtr, hashLen
@@ -142,11 +150,12 @@ jobs:
                     throw new Error(`argon2id_hash_raw returned ${rc}`);
                   }
                   const hex = Buffer.from(Module.HEAPU8.subarray(hashPtr, hashPtr + hashLen)).toString('hex');
-                  const expected = '6e6cb71888551aefe4028ccf70b75011d7008f3f375e267ffac3a2196574e6ac';
+                  const expected = '849184e08bc3dea57a38086243c16ff7f1c95bc998b4221a298a758818709907';
                   if (hex !== expected) {
                     throw new Error(`Wasm hash mismatch: ${hex} != ${expected}`);
                   }
-                  console.log(`WASM_SMOKE_OK ${hex}`);
+                  ran = true;
+                  console.log(`WASM_SMOKE_OK p=4 ${hex}`);
                 } finally {
                   Module._free(pwdPtr);
                   Module._free(saltPtr);
@@ -278,7 +287,7 @@ jobs:
             -e DEBIAN_FRONTEND=noninteractive \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
-            debian:bullseye-slim bash -euo pipefail -c '
+            debian:bullseye-slim@sha256:e5b6442dd2e9684cf5e87d8338b5968f3b348636fc0be6d7850a381e3731a2bd bash -euo pipefail -c '
               printf "deb http://archive.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n" > /etc/apt/sources.list
               rm -f /etc/apt/sources.list.d/*
               apt-get -o Acquire::Check-Valid-Until=false update
@@ -388,6 +397,9 @@ jobs:
             dynsyms=$("${LLVM_NM}" -D --defined-only "${so}")
             grep -qE '(^|[[:space:]])hp_argon2_hash([[:space:]]|$)' <<< "${dynsyms}" || { echo "Missing hp_argon2_hash in ${so}"; exit 1; }
             grep -qE '(^|[[:space:]])native_add([[:space:]]|$)' <<< "${dynsyms}" || { echo "Missing native_add in ${so}"; exit 1; }
+
+            undefsyms=$("${LLVM_NM}" -D --undefined-only "${so}")
+            grep -qE '(^|[[:space:]])__stack_chk_fail(@|[[:space:]]|$)' <<< "${undefsyms}" || { echo "Missing __stack_chk_fail hardening symbol in ${so}"; exit 1; }
 
             python3 - "${so}" "${LINUX_MAX_GLIBC}" <<'PY'
           import os, re, subprocess, sys
@@ -536,38 +548,60 @@ jobs:
   make-release:
     needs: [package-and-verify]
     if: >-
-      github.event_name != 'pull_request' &&
-      (startsWith(github.ref, 'refs/tags/v') ||
-        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
     concurrency:
       group: release-${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
       cancel-in-progress: false
     runs-on: ubuntu-22.04
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
     steps:
-      - name: Validate release tag
-        if: github.event_name == 'workflow_dispatch'
+      - name: Validate release tag and guard existing release/tag
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
-            echo "ERROR: release_tag '${RELEASE_TAG}' must match semantic version tag vX.Y.Z"
+          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "ERROR: release tag '${RELEASE_TAG}' must match semantic version tag vX.Y.Z[-prerelease]"
             exit 1
+          fi
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "ERROR: GitHub release '${RELEASE_TAG}' already exists"
+            exit 1
+          fi
+          TAG_LINES=$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${RELEASE_TAG}^{}" "refs/tags/${RELEASE_TAG}")
+          if [ -n "${TAG_LINES}" ]; then
+            TAG_SHA=$(awk '/\^\{\}$/ { sha=$1 } END { print sha }' <<< "${TAG_LINES}")
+            if [ -z "${TAG_SHA}" ]; then
+              TAG_SHA=$(awk 'NR==1 { print $1 }' <<< "${TAG_LINES}")
+            fi
+            if [ "${TAG_SHA}" != "${GITHUB_SHA}" ]; then
+              echo "ERROR: remote tag '${RELEASE_TAG}' already points to ${TAG_SHA}, expected ${GITHUB_SHA}"
+              exit 1
+            fi
           fi
       - uses: actions/download-artifact@v4
         with:
           name: release-bundle
           path: releases
+      - name: Verify release bundle checksums
+        run: |
+          set -euo pipefail
+          cd releases
+          sha256sum -c SHA256CHECKSUMS.txt
       - name: Upload files to a GitHub release
         uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # 2.11.5
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: releases/*
-          tag: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+          tag: ${{ env.RELEASE_TAG }}
           target_commit: ${{ github.sha }}
           file_glob: true
           overwrite: false
-          release_name: "Argon2 Library ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}"
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
+          make_latest: ${{ !contains(env.RELEASE_TAG, '-') }}
+          release_name: "Argon2 Library ${{ env.RELEASE_TAG }}"
           body: ""

@@ -44,6 +44,12 @@ if(ANDROID)
   # Strip debug info in Release builds while keeping dynamic exports intact.
   target_link_options(argon2_ffi PRIVATE "$<$<CONFIG:Release>:-Wl,--strip-debug>")
 elseif(UNIX AND NOT APPLE)
+  # Restore standard distro hardening flags when building on older glibc containers.
+  target_compile_options(argon2_ffi PRIVATE
+    -fstack-protector-strong
+    $<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=2>
+  )
+  target_link_options(argon2_ffi PRIVATE -Wl,-z,relro,-z,now)
   set(THREADS_PREFER_PTHREAD_FLAG ON)
   find_package(Threads REQUIRED)
   target_link_libraries(argon2_ffi PRIVATE Threads::Threads)
